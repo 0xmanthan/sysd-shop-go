@@ -1,0 +1,35 @@
+<!doctype html><meta charset="utf-8"><title>shop graphs</title>
+<style>body{font:14px system-ui;background:#0b0b0c;color:#ddd;margin:24px}h1{font-size:18px}
+.g{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}.c{background:#151517;border:1px solid #2a2a2e;border-radius:8px;padding:12px}
+.c b{display:block;margin-bottom:6px}canvas{width:100%;height:160px}.k span{margin-right:12px}</style>
+<h1>shop graphs <small style="color:#888">(last 2 minutes, from /metrics every second)</small></h1>
+<div class="g" id="g"></div>
+<script>
+// Tiny built-in dashboard: reads the app's own Prometheus metrics, no Prometheus/Grafana needed.
+const charts=[["Requests per second, by status","reqps"],["Latency p50 / p99 (ms)","lat"],["DB connection pool","pool"],["Requests in flight","flight"]];
+const COLORS=["#7aa2f7","#f7768e","#9ece6a","#e0af68","#bb9af7"];
+const hist={};let prev=null;
+charts.forEach(([t,id])=>g.insertAdjacentHTML("beforeend",`<div class=c><b>${t}</b><div class=k id=k_${id}></div><canvas id=${id} width=600 height=160></canvas></div>`));
+function parse(txt){const m=[];for(const l of txt.split("\n")){if(!l||l[0]=="#")continue;const r=l.match(/^(\w+)(?:\{(.*)\})? (\S+)/);if(!r)continue;
+ const lab={};(r[2]||"").replace(/(\w+)="([^"]*)"/g,(_,k,v)=>lab[k]=v);m.push({n:r[1],lab,v:+r[3]});}return m;}
+function push(id,name,v){const s=(hist[id]??={})[name]??=[];s.push(v);if(s.length>120)s.shift();}
+function q(buckets,total,p){if(total<=0)return 0;const want=total*p;for(const [le,c] of buckets)if(c>=want)return le==Infinity?10000:le*1000;return 0;}
+async function tick(){
+ const m=parse(await (await fetch("/metrics")).text()),now={count:{},bucket:{}};
+ for(const x of m){if(x.lab.route=="/metrics"||x.lab.route=="/dash")continue;
+  if(x.n=="http_request_duration_seconds_count")now.count[x.lab.status]=(now.count[x.lab.status]||0)+x.v;
+  if(x.n=="http_request_duration_seconds_bucket"){const le=x.lab.le=="+Inf"?Infinity:+x.lab.le;now.bucket[le]=(now.bucket[le]||0)+x.v;}
+  if(x.n=="db_pool_connections")push("pool",x.lab.state,x.v);
+  if(x.n=="http_requests_in_flight")push("flight","in flight",x.v);}
+ if(prev){for(const s in now.count)push("reqps",s,now.count[s]-(prev.count[s]||0));
+  const b=Object.keys(now.bucket).map(Number).sort((a,b)=>a-b).map(le=>[le,now.bucket[le]-(prev.bucket[le]||0)]);
+  const tot=b.length?b[b.length-1][1]:0;push("lat","p50",q(b,tot,.5));push("lat","p99",q(b,tot,.99));}
+ prev=now;draw();}
+function draw(){for(const [,id] of charts){const cv=document.getElementById(id),x=cv.getContext("2d"),s=hist[id]||{};
+ x.clearRect(0,0,600,160);const max=Math.max(1,...Object.values(s).flat());let i=0,keys="";
+ for(const [name,arr] of Object.entries(s)){x.strokeStyle=COLORS[i%5];x.lineWidth=2;x.beginPath();
+  arr.forEach((v,j)=>{const px=600-(arr.length-1-j)*5,py=155-v/max*145;j?x.lineTo(px,py):x.moveTo(px,py)});x.stroke();
+  keys+=`<span style="color:${COLORS[i++%5]}">${name}: ${Math.round(arr.at(-1))}</span>`;}
+ document.getElementById("k_"+id).innerHTML=keys;}}
+setInterval(()=>tick().catch(()=>{}),1000);
+</script>

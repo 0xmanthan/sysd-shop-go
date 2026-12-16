@@ -1,0 +1,33 @@
+id: "04"
+title: The oversold sale
+story: >
+  Flash sale: three limited items, 100 units each. When an item goes live, 500 people press "buy" within
+  four seconds. Every buy looks fine: no errors, fast answers. Then the warehouse calls: you sold more
+  sneakers than you have.
+profiles: []
+db_latency_ms: 1        # app and database side by side
+before_load_sql: TRUNCATE orders; UPDATE products SET stock = 100 WHERE id <= 3;
+seed: seed.sql
+fault: fault
+k6: k6.js
+edit: [src/checkout.go]
+try: /products/1
+checks:
+  - name: Never sell more than you have
+    metric: oversold_units
+    sql: SELECT coalesce(sum(greatest(sold - 100, 0)), 0) FROM (SELECT product_id, sum(qty) sold FROM orders WHERE product_id <= 3 GROUP BY product_id) s
+    max: 0
+  - name: Stock left matches the orders written
+    metric: stock_mismatches
+    sql: SELECT count(*) FROM products p WHERE p.id <= 3 AND p.stock <> 100 - (SELECT coalesce(sum(qty), 0) FROM orders o WHERE o.product_id = p.id)
+    max: 0
+  - name: Every sale unit is sold (no buyer turned away early)
+    metric: unsold_units
+    sql: SELECT coalesce(sum(stock), 0) FROM products WHERE id <= 3
+    max: 0
+  - name: No failed requests (5xx or timeouts)
+    metric: failed_requests
+    max: 0
+  - name: Other shoppers' checkout p99 at most 3x your baseline
+    metric: other_checkout_ms_p99
+    max_vs_baseline: 3

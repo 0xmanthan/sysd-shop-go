@@ -1,0 +1,41 @@
+id: "09"
+title: The 30 second LLM call
+story: >
+  "Describe this product" asks an LLM for a friendly description. The answer takes 30 seconds to
+  appear, all at once. Then the LLM provider has a bad half minute: half its calls hang. The describe
+  box spins forever, and soon the whole shop stops answering.
+profiles: [llm]
+db_latency_ms: 2
+seed: seed.sql
+fault: fault
+k6: k6.js
+edit: [src/describe.go]
+try: /products/1/describe
+before_test: curl -s -X POST http://127.0.0.1:8090/admin/reset >/dev/null
+during_load:
+  - after_s: 25
+    say: the LLM API starts hanging on half its calls
+    script: curl -s -X POST http://127.0.0.1:8090/admin/fail -d '{"rate":0.5}' >/dev/null
+  - after_s: 55
+    say: the LLM API recovers
+    script: curl -s -X POST http://127.0.0.1:8090/admin/fail -d '{"rate":0}' >/dev/null
+checks:
+  - name: First words appear within 2.5 s (p99)
+    metric: first_byte_ms_p99
+    max: 2500
+  - name: Every describe gets an answer (no 5xx or timeouts)
+    metric: describe_failed
+    max: 0
+  - name: The rest of the shop keeps working
+    metric: shop_failed
+    max: 0
+  - name: The circuit breaker opens while the LLM fails
+    metric: breaker_opens
+    http: http://127.0.0.1:8080/metrics
+    field: llm_breaker_opens_total
+    min: 1
+  - name: Calls to the LLM don't pile up (at most 360 open at once)
+    metric: llm_max_in_flight
+    http: http://127.0.0.1:8090/stats
+    field: max_in_flight
+    max: 360

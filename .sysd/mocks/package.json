@@ -1,0 +1,7 @@
+{
+  "name": "sysd-mocks",
+  "private": true,
+  "type": "module",
+  "description": "Pretend outside services (email provider, LLM API). Same for every language.",
+  "dependencies": { "pg": "^8.13.0" }
+}

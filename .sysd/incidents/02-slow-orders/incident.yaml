@@ -1,0 +1,32 @@
+id: "02"
+title: The slow orders page
+story: >
+  The shop has two years of history: 3 million orders. "My orders" used to be instant.
+  Now it takes seconds, and at 50 requests a second it falls over. Postgres CPU is pinned at 100%.
+profiles: []
+db_latency_ms: 2        # app and database in the same data centre
+seed: seed.sql
+fault: fault
+k6: k6.js
+migrations: db/migrations   # your .sql files here run before every test (make them safe to re-run)
+clear_on_reset: [db/migrations]
+before_load_sql: SELECT pg_stat_statements_reset();
+edit: [src/orders.go, db/migrations/]
+try: /users/42/orders
+checks:
+  - name: No failed requests at peak (5xx or timeouts)
+    metric: failed_requests
+    max: 0
+  - name: p99 at least 5x lower than your baseline
+    metric: p99_ms
+    max_vs_baseline: 0.2
+  - name: No full scan of orders for one user's page
+    metric: seq_scan_orders
+    explain: SELECT id FROM orders WHERE user_id = 4242 ORDER BY created_at DESC LIMIT 20
+    forbid: Seq Scan on orders
+    max: 0
+  - name: At most 2 database queries per page
+    metric: queries_per_request
+    sql: SELECT coalesce(sum(calls), 0) FROM pg_stat_statements WHERE query ILIKE '%orders%' OR query ILIKE '%from products%'
+    per_request: true
+    max: 2

@@ -1,0 +1,139 @@
+# sysd shop. `sysd start NN` picks the profiles each incident needs; base services always run.
+# Paths are relative to this folder (.sysd/); your code is ../src.
+# Every port is bound to 127.0.0.1, so nothing here is reachable from other machines.
+name: sysd
+services:
+  app:
+    build: { context: .., dockerfile: .sysd/Dockerfile }
+    image: sysd-app-go
+    environment:
+      DATABASE_URL: postgres://shop:shop@toxiproxy:5432/shop   # through toxiproxy, which can add network latency
+      REDIS_URL: redis://redis:6379                             # only running for incidents that need it (03, 06)
+      AMQP_URL: amqp://shop:shop@rabbitmq:5672                  # the queue (05)
+      MAILER_URL: http://mailer:8025                            # the email provider (05)
+      LLM_URL: http://llm:8090                                  # the LLM API (09)
+    volumes:
+      - ../src:/app/src:ro          # your edits; `sysd test` restarts the app
+      - ./ops/public:/app/public:ro # the /dash page
+      - buildcache:/cache           # compiled code (Go), so restarts stay quick
+    ports: ["127.0.0.1:8080:8080"]
+    cpus: 1
+    mem_limit: 512m
+    depends_on: { toxiproxy: { condition: service_started } }
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"], interval: 2s, retries: 20 }
+
+  postgres:
+    image: postgres:17-alpine
+    # pg_stat_statements counts every query, so the grader can check "queries per page".
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=all"]
+    environment: { POSTGRES_USER: shop, POSTGRES_PASSWORD: shop, POSTGRES_DB: shop }
+    volumes: ["pgdata:/var/lib/postgresql/data", "./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro"]
+    cpus: 1
+    mem_limit: 1g
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U shop"], interval: 2s, retries: 30 }
+
+  # Sits between the app and Postgres, like the network between two machines. Incidents set its latency.
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes: ["./ops/toxiproxy.json:/config/toxiproxy.json:ro"]
+    ports: ["127.0.0.1:8474:8474"]
+    depends_on: { postgres: { condition: service_healthy } }
+
+  # A cache (incidents 03, 06). Memory only: nothing is saved to disk, and old keys are dropped when full.
+  redis:
+    profiles: [redis]
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    cpus: 0.5
+    mem_limit: 128m
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 2s, retries: 20 }
+
+  # A message queue (incident 05). Management UI: http://localhost:15672 (shop / shop).
+  rabbitmq:
+    profiles: [queue]
+    image: rabbitmq:4.1-management-alpine
+    environment: { RABBITMQ_DEFAULT_USER: shop, RABBITMQ_DEFAULT_PASS: shop }
+    ports: ["127.0.0.1:15672:15672"]
+    cpus: 0.5
+    mem_limit: 384m
+    healthcheck: { test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"], interval: 3s, retries: 40 }
+
+  # The email provider (incident 05): a pretend Postmark/SES. Each send takes 800 ms and it handles 10 at a time.
+  # It records every email it accepts in Postgres (table sent_emails) so the grader can count them.
+  # mailer and llm run the same image (sysd-mocks): it is built once.
+  mailer:
+    profiles: [queue]
+    build: ./mocks
+    image: sysd-mocks
+    command: ["node", "--disable-warning=ExperimentalWarning", "mailer.ts"]
+    environment: { DATABASE_URL: "postgres://shop:shop@postgres:5432/shop" }
+    cpus: 0.25
+    mem_limit: 128m
+    depends_on: { postgres: { condition: service_healthy } }
+
+  # Your background worker (incident 05): src/worker.*, run with ROLE=worker. Same image as the app.
+  worker:
+    profiles: [queue]
+    image: sysd-app-go   # built by the app service
+    pull_policy: never
+    environment:
+      ROLE: worker
+      DATABASE_URL: postgres://shop:shop@toxiproxy:5432/shop
+      AMQP_URL: amqp://shop:shop@rabbitmq:5672
+      MAILER_URL: http://mailer:8025
+    volumes: ["../src:/app/src:ro", "buildcache:/cache"]
+    cpus: 0.5
+    mem_limit: 256m
+    depends_on: { rabbitmq: { condition: service_healthy }, toxiproxy: { condition: service_started } }
+
+  # A standby copy of Postgres (incident 07). It copies the primary at start, then streams every change.
+  # The grader promotes it when the primary dies. Its data lives only as long as the container.
+  replica:
+    profiles: [replica]
+    image: postgres:17-alpine
+    user: postgres
+    environment: { PGPASSWORD: shop, PGDATA: /tmp/replica }
+    entrypoint: ["sh", "-c", "rm -rf /tmp/replica && pg_basebackup -h postgres -U shop -D /tmp/replica -R -X stream -c fast && chmod 700 /tmp/replica && exec postgres -c cluster_name=replica -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=all"]
+    cpus: 1
+    mem_limit: 1g
+    depends_on: { postgres: { condition: service_healthy } }
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U shop -d shop"], interval: 2s, retries: 60 }
+
+  # A pretend LLM API (incident 09), OpenAI-style. First token after 0.5 s, then 20 tokens a second.
+  # The grader can make it hang on some calls. Stats: http://localhost:8090/stats
+  llm:
+    profiles: [llm]
+    build: ./mocks
+    image: sysd-mocks
+    command: ["node", "--disable-warning=ExperimentalWarning", "llm.ts"]
+    ports: ["127.0.0.1:8090:8090"]
+    cpus: 0.5
+    mem_limit: 256m
+
+  # Optional (`sysd start NN --grafana`). The app's own page http://localhost:8080/dash shows the same graphs.
+  prometheus:
+    profiles: [grafana]
+    image: prom/prometheus:v3.5.0
+    volumes: ["./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9090:9090"]
+    mem_limit: 256m
+
+  grafana:
+    profiles: [grafana]
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/shop.json
+    volumes: ["./ops/grafana/provisioning:/etc/grafana/provisioning:ro", "./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro"]
+    ports: ["127.0.0.1:3000:3000"]
+    mem_limit: 256m
+
+volumes:
+  pgdata:
+  buildcache:
+networks:
+  default:
+    name: sysd

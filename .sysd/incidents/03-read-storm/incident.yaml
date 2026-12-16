@@ -1,0 +1,38 @@
+id: "03"
+title: Read storm
+story: >
+  A product is on TV. 800 people a second open product pages, 40% of them the same one.
+  Every view rebuilds the whole page in Postgres: the product plus a summary of its reviews
+  (200,000 of them for the product on TV). Postgres CPU is pinned and pages time out.
+profiles: [redis]
+db_latency_ms: 2        # app and database in the same data centre
+seed: seed.sql
+fault: fault
+k6: k6.js
+flush_redis: true       # every test starts with an empty cache
+before_load_sql: TRUNCATE page_builds;
+edit: [src/products.go]
+try: /products/1
+checks:
+  - name: No failed requests (5xx or timeouts)
+    metric: failed_requests
+    max: 0
+  - name: At least 90% of pages come from the cache
+    metric: builds_per_request
+    sql: SELECT count(*) FROM page_builds
+    per_request: true
+    max: 0.1
+  - name: Hot product built at most twice in any second
+    metric: hot_builds_per_second
+    sql: SELECT coalesce(max(c), 0) FROM (SELECT count(*) c FROM page_builds WHERE product_id = 1 GROUP BY date_trunc('second', at)) s
+    max: 2
+  - name: No burst of rebuilds when keys expire
+    metric: peak_builds_per_second
+    sql: SELECT coalesce(max(c), 0) FROM (SELECT count(*) c FROM page_builds WHERE at > (SELECT min(at) FROM page_builds) + interval '5 seconds' GROUP BY date_trunc('second', at)) s
+    max: 40
+  - name: A saved price shows right away (read your writes)
+    metric: stale_reads
+    max: 0
+  - name: The supplier's price shows within 35 s
+    metric: import_stale_seconds_max
+    max: 35

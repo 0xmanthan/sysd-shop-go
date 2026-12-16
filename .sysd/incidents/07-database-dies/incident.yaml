@@ -1,0 +1,39 @@
+id: "07"
+title: The database dies
+story: >
+  Orders come in at 50 a second. Twenty seconds in, the primary database's machine dies. A replica
+  has a copy of everything and is promoted six seconds later, at the same address. But the shop stays
+  down long after the database is back, and some customers end up charged twice.
+profiles: []            # the replica is started by setup.sh (start and before every test)
+start_script: ./setup.sh
+db_latency_ms: 2
+seed: seed.sql
+fault: fault
+k6: k6.js
+migrations: db/migrations
+clear_on_reset: [db/migrations]
+before_test: ./setup.sh
+before_load_sql: TRUNCATE orders;
+during_load:
+  - after_s: 20
+    say: the primary database is killed; the replica is promoted 6 s later
+    script: ./failover.sh
+check_db: replica
+edit: [src/db.go, src/checkout.go, db/migrations/]
+try: /health
+checks:
+  - name: Writes stop for at most 15 s
+    metric: write_gap_s_max
+    max: 15
+  - name: No order fails after 4 tries
+    metric: failed_orders
+    max: 0
+  - name: No confirmed order is lost
+    metric: lost_orders
+    sql: SELECT count(DISTINCT client_ref) FROM orders
+    from_metric: acked_orders
+    max: 0
+  - name: No order is stored twice
+    metric: duplicate_orders
+    sql: SELECT count(*) - count(DISTINCT client_ref) FROM orders
+    max: 0

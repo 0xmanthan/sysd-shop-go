@@ -1,0 +1,30 @@
+id: "06"
+title: One client floods you
+story: >
+  Ten partners use the shop's API. One of them ships a bug and starts sending 400 requests a second,
+  20 times its usual traffic. The app and its database are shared, so every partner's calls slow down
+  and start failing, not just the flooder's.
+profiles: [redis]
+db_latency_ms: 25       # the API's database is far away: each round trip costs ~25 ms
+seed: seed.sql
+fault: fault
+k6: k6.js
+flush_redis: true
+edit: [src/ratelimit.go]
+try: /api/products/1
+checks:
+  - name: Other partners get no errors (5xx or timeouts)
+    metric: others_failed
+    max: 0
+  - name: Other partners' p99 under 250 ms
+    metric: others_ms_p99
+    max: 250
+  - name: Other partners are never told to slow down (no 429)
+    metric: others_429
+    max: 0
+  - name: The flooder is held to about 40 a second
+    metric: flood_served_per_s
+    max: 45
+  - name: Every 429 says when to come back (Retry-After)
+    metric: no_retry_after
+    max: 0

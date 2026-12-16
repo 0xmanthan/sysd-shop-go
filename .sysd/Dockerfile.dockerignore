@@ -1,0 +1,4 @@
+**/node_modules
+.git
+.sysd/out
+.sysd/incidents

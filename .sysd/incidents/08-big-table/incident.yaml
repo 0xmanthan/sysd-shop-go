@@ -1,0 +1,34 @@
+id: "08"
+title: One table too big
+story: >
+  Two years of orders: 10 million rows. The back office lists them 20 at a time. The newest page
+  takes a few milliseconds, but jumping to last spring takes seconds, and when a few people do it the
+  database pins its CPU and the back office times out.
+profiles: []
+db_latency_ms: 2
+seed: seed.sql
+fault: fault
+k6: k6.js
+migrations: db/migrations   # your .sql files here run before every test (make them safe to re-run)
+clear_on_reset: [db/migrations]
+edit: [src/admin.go, db/migrations/]
+try: /admin/orders
+checks:
+  - name: No failed requests (5xx or timeouts)
+    metric: failed_requests
+    max: 0
+  - name: Old pages within 2x of the newest pages (p99, +10 ms)
+    metric: deep_pages_ms_p99
+    max_vs_metric: first_pages_ms_p99
+    times: 2
+    slack: 10
+  - name: Orders are partitioned by month (orders_YYYY_MM)
+    metric: no_month_partition
+    explain: SELECT id FROM orders WHERE created_at >= '2026-11-01' ORDER BY created_at DESC LIMIT 20
+    require: orders_2026_11
+    max: 0
+  - name: A November query skips the other months (pruning)
+    metric: scans_other_months
+    explain: SELECT id FROM orders WHERE created_at >= '2026-11-01' ORDER BY created_at DESC LIMIT 20
+    forbid: orders_2026_10
+    max: 0

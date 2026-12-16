@@ -1,0 +1,18 @@
+id: "01"
+title: Launch day
+story: >
+  The shop launches today. Traffic climbs from 20 to 300 requests a second on product pages.
+  At about 100 requests a second, pages start taking seconds, then time out. Postgres CPU is low.
+profiles: []
+db_latency_ms: 10       # the database is a network hop away; each round trip costs ~10 ms
+seed: seed.sql
+fault: fault            # files copied over the repo by `sysd start` / `sysd reset`
+k6: k6.js
+edit: [src/db.go]
+checks:
+  - name: No failed requests at peak (5xx or timeouts)
+    metric: failed_requests
+    max: 0
+  - name: p99 at least 5x lower than your baseline
+    metric: p99_ms
+    max_vs_baseline: 0.2

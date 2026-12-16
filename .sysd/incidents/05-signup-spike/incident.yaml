@@ -1,0 +1,43 @@
+id: "05"
+title: Signup spike
+story: >
+  A newsletter goes out and 20 people a second sign up. Signup waits for the welcome email, and the
+  email provider takes 800 ms per email and sends only 10 at a time. Signups slow to seconds, then time out.
+profiles: [queue]
+db_latency_ms: 2
+seed: seed.sql
+fault: fault
+k6: k6.js
+edit: [src/signup.go, src/worker.go]
+try: /health
+before_test: |
+  docker compose exec -T rabbitmq rabbitmqctl -q purge_queue welcome >/dev/null 2>&1 || true
+  docker compose exec -T rabbitmq rabbitmqctl -q purge_queue welcome.dead >/dev/null 2>&1 || true
+  docker compose restart worker >/dev/null 2>&1
+before_load_sql: TRUNCATE sent_emails; DELETE FROM users;
+during_load:
+  - after_s: 18
+    say: the grader kills your worker (it comes back 3 s later)
+    script: docker compose kill worker >/dev/null 2>&1; sleep 3; docker compose start worker >/dev/null 2>&1
+settle_sql: SELECT count(*) = 0 FROM users u WHERE u.email NOT LIKE '%@invalid.example' AND NOT EXISTS (SELECT 1 FROM sent_emails s WHERE s.to_email = u.email)
+settle_timeout_s: 120
+checks:
+  - name: No failed signups (5xx or timeouts)
+    metric: failed_requests
+    max: 0
+  - name: Signup p99 under 300 ms
+    metric: p99_ms
+    max: 300
+  - name: Every new user gets a welcome email
+    metric: users_without_email
+    sql: SELECT count(*) FROM users u WHERE u.email NOT LIKE '%@invalid.example' AND NOT EXISTS (SELECT 1 FROM sent_emails s WHERE s.to_email = u.email)
+    max: 0
+  - name: Nobody gets it twice (even when the worker is killed)
+    metric: duplicate_emails
+    sql: SELECT count(*) - count(DISTINCT to_email) FROM sent_emails
+    max: 0
+  - name: The address that never works is parked in welcome.dead
+    metric: dead_letters
+    http: http://shop:shop@127.0.0.1:15672/api/queues/%2F/welcome.dead
+    field: messages
+    min: 1
