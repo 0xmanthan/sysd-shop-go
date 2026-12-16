@@ -15,6 +15,9 @@ clear_on_reset: [db/migrations]
 before_test: ./setup.sh
 before_load_sql: TRUNCATE orders;
 during_load:
+  - after_s: 6
+    say: the network to the database slows down for 4 s (up to ~1 s per reply)
+    script: ./blip.sh
   - after_s: 20
     say: the primary database is killed; the replica is promoted 6 s later
     script: ./failover.sh
